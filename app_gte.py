@@ -1,5 +1,7 @@
 from io import BytesIO
 from pathlib import Path
+import re
+import unicodedata
 from urllib.parse import quote
 import pandas as pd
 import plotly.express as px
@@ -10,7 +12,6 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 # --- CONFIGURACIÓN GENERAL Y PALETA CORPORATIVA GTE ---
-# Ajusta estos hexadecimales para calcar exactamente los tonos de "Logo GTE.png"
 GTE_PRIMARY = "#0F3D5E"     # Azul corporativo principal
 GTE_SECONDARY = "#1E7F7B"   # Verde/turquesa secundario
 GTE_ACCENT = "#D97706"      # Acento
@@ -18,7 +19,7 @@ GTE_BG = "#F4F7F9"
 GTE_PALETTE = [GTE_PRIMARY, GTE_SECONDARY, GTE_ACCENT, "#3B82F6", "#64748B", "#B91C1C"]
 
 SHEET_ID = "1_jhnotDsf69efTQsY1eJ458vc0dGNILwsgajs6c3F4g"
-SHEET_NAME = "Peligros"
+SHEET_NAME = "Peligro"
 
 st.set_page_config(page_title="Dashboard Matriz GTE IDPVR", layout="wide")
 
@@ -59,6 +60,50 @@ FILTROS_ORDEN = [
     "EFICACIA",
 ]
 
+ALIASES_GTE = {
+    "ano": "Año",
+    "lugar": "Lugar",
+    "sub-proceso": "SUB-PROCESO",
+    "sub proceso": "SUB-PROCESO",
+    "actividad": "ACTIVIDAD",
+    "tipo de actividad": "Tipo de actividad",
+    "tipo actividad": "Tipo de actividad",
+    "peligro": "Peligro",
+    "subclasificacion": "Subclasificación",
+    "atel": "ATEL",
+    "¿se requiere medicion higienica?": "¿Se Requiere Medición Higiénica?",
+    "se requiere medicion higienica?": "¿Se Requiere Medición Higiénica?",
+    "se requiere medicion higienica": "¿Se Requiere Medición Higiénica?",
+    "riesgo residual": "RIESGO RESIDUAL",
+    "incidentes en el ano": "Incidentes en el año",
+    "riesgo_aceptable": "RIESGO_ACEPTABLE",
+    "riesgo aceptable": "RIESGO_ACEPTABLE",
+    "aceptable": "ACEPTABLE",
+    "eficacia": "EFICACIA",
+}
+
+
+def _clave_col(nombre: str) -> str:
+    s = unicodedata.normalize("NFKD", str(nombre))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", s.strip().lower())
+
+
+def normalizar_columnas_gte(df: pd.DataFrame) -> pd.DataFrame:
+    renombrado = {}
+    for col in df.columns:
+        clave = _clave_col(col)
+        renombrado[col] = ALIASES_GTE.get(clave, re.sub(r"\s+", " ", str(col).strip()))
+    df = df.rename(columns=renombrado)
+
+    if df.columns.duplicated().any():
+        unicas = {}
+        for col in dict.fromkeys(df.columns):
+            bloque = df.loc[:, df.columns == col]
+            unicas[col] = bloque.bfill(axis=1).iloc[:, 0] if isinstance(bloque, pd.DataFrame) else bloque
+        df = pd.DataFrame(unicas)
+    return df
+
 
 def localizar_logo() -> Path | None:
     for candidato in [
@@ -91,9 +136,8 @@ def cargar_peligros() -> pd.DataFrame:
     url_gviz = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq?tqx=out:csv&sheet={sheet_encoded}"
     df = pd.read_csv(url_gviz)
     df = df.dropna(how="all").copy()
-    df.columns = [str(c).strip() for c in df.columns]
+    df = normalizar_columnas_gte(df)
 
-    # Derivar 'Año' si no viene explícita y existe alguna columna de fecha
     if "Año" not in df.columns:
         for col_f in ["Fecha", "Fecha de Planificación", "Fecha de Ejecución", "Fecha de creación"]:
             if col_f in df.columns:
@@ -101,7 +145,6 @@ def cargar_peligros() -> pd.DataFrame:
                 df["Año"] = fechas.dt.year.astype("Int64").astype(str).replace("<NA>", "")
                 break
 
-    # Normalizar nombre si en origen viene como ACEPTABLE o RIESGO_ACEPTABLE
     if "RIESGO_ACEPTABLE" not in df.columns and "ACEPTABLE" in df.columns:
         df["RIESGO_ACEPTABLE"] = df["ACEPTABLE"]
 
@@ -120,7 +163,7 @@ def generar_pdf_matriz(df: pd.DataFrame) -> bytes:
     )
     styles = getSampleStyleSheet()
     elementos = [
-        Paragraph("Matriz GTE IDPVR — Tabla Peligros", styles["Title"]),
+        Paragraph("Matriz GTE IDPVR — Tabla Peligro", styles["Title"]),
         Spacer(1, 8),
     ]
 
@@ -165,7 +208,7 @@ def generar_pdf_matriz(df: pd.DataFrame) -> bytes:
 def generar_excel_matriz(df: pd.DataFrame) -> bytes:
     buffer = BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        df.to_excel(writer, index=False, sheet_name="Peligros")
+        df.to_excel(writer, index=False, sheet_name="Peligro")
     return buffer.getvalue()
 
 
@@ -199,7 +242,7 @@ try:
 except Exception as e:
     render_header("Dash_board_matriz_GTE")
     st.error(
-        f"No se pudo leer la hoja **Peligros** desde Google Sheets. "
+        f"No se pudo leer la hoja **{SHEET_NAME}** desde Google Sheets. "
         f"Verifica que el enlace esté compartido como *Cualquier persona con el enlace (Lector)*. Detalle: {e}"
     )
     if st.button("Cerrar sesión"):
@@ -209,7 +252,7 @@ except Exception as e:
 
 if df_base.empty:
     render_header("Dash_board_matriz_GTE")
-    st.warning("La tabla **Peligros** no contiene registros.")
+    st.warning(f"La tabla **{SHEET_NAME}** no contiene registros.")
     st.stop()
 
 # --- BARRA LATERAL: SESIÓN Y FILTROS MÚLTIPLES EN CASCADA ---
@@ -233,7 +276,7 @@ for col in FILTROS_ORDEN:
             df_filtrado = df_filtrado[df_filtrado[col].astype(str).isin(seleccion)]
 
 # --- NAVEGACIÓN POR ROL ---
-paginas = ["1. Dashboard Principal", "2. Matriz Peligros (PDF)"]
+paginas = ["1. Dashboard Principal", "2. Matriz Peligro (PDF)"]
 if rol == "Administrador":
     paginas.append("3. Exportar Excel (Admin)")
 
@@ -248,7 +291,6 @@ if df_filtrado.empty:
 if vista == "1. Dashboard Principal":
     col_aceptable = "ACEPTABLE" if "ACEPTABLE" in df_filtrado.columns else "RIESGO_ACEPTABLE"
 
-    # a, b, c: Diagramas circulares
     c1, c2, c3 = st.columns(3)
     with c1:
         if col_aceptable in df_filtrado.columns:
@@ -310,45 +352,26 @@ if vista == "1. Dashboard Principal":
         fig.update_traces(textposition="outside")
         st.plotly_chart(fig, use_container_width=True)
 
-    # d, e, f, g, h: Diagramas de barras (conteo de registros)
     r1, r2 = st.columns(2)
     with r1:
-        barra_conteo(["Peligro", "RIESGO RESIDUAL"], "Peligro vs RIESGO RESIDUAL")
+        barra_conteo(["Peligro", "RIESGO RESIDUAL"], "d. Peligro vs RIESGO RESIDUAL")
     with r2:
         barra_conteo(
             ["Peligro", "Subclasificación", "RIESGO RESIDUAL"],
-            "Peligro, Subclasificación y RIESGO RESIDUAL",
+            "e. Peligro, Subclasificación y RIESGO RESIDUAL",
         )
 
     r3, r4 = st.columns(2)
     with r3:
-        barra_conteo(["Peligro", "Subclasificación", "ATEL"], "Peligro, Subclasificación y ATEL")
+        barra_conteo(["Peligro", "Subclasificación", "ATEL"], "f. Peligro, Subclasificación y ATEL")
     with r4:
         barra_conteo(
             ["Peligro", "Subclasificación", "Tipo de actividad"],
-            "Peligro, Subclasificación y Tipo de actividad",
+            "g. Peligro, Subclasificación y Tipo de actividad",
         )
 
     barra_conteo(["Tipo de actividad", "RIESGO RESIDUAL"], "h. Tipo de actividad vs RIESGO RESIDUAL")
 
-# --- VISTA 2: MATRIZ PELIGROS (PDF) ---
-elif vista == "2. Matriz Peligros (PDF)":
-    st.dataframe(df_filtrado, use_container_width=True)
-    pdf_bytes = generar_pdf_matriz(df_filtrado)
-    st.download_button(
-        label="📥 Descargar Matriz Peligros en PDF",
-        data=pdf_bytes,
-        file_name="Matriz_GTE_Peligros.pdf",
-        mime="application/pdf",
-    )
-
-# --- VISTA 3: EXPORTAR EXCEL (SOLO ADMINISTRADOR) ---
-elif vista == "3. Exportar Excel (Admin)" and rol == "Administrador":
-    st.dataframe(df_filtrado, use_container_width=True)
-    xlsx_bytes = generar_excel_matriz(df_filtrado)
-    st.download_button(
-        label="📥 Descargar Matriz GTE IDPVR en Excel (.xlsx)",
-        data=xlsx_bytes,
-        file_name="Matriz_GTE_IDPVR_Peligros.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
+# --- VISTA 2: MATRIZ PELIGRO (PDF) ---
+elif vista == "2. Matriz Peligro (PDF)":
+    st.dataframe(df_filtrado,
