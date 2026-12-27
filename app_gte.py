@@ -68,13 +68,16 @@ ALIASES_GTE = {
     "actividad": "ACTIVIDAD",
     "tipo de actividad": "Tipo de actividad",
     "tipo actividad": "Tipo de actividad",
+    "tipo_de_actividad": "Tipo de actividad",
     "peligro": "Peligro",
     "subclasificacion": "Subclasificación",
+    "sub clasificacion": "Subclasificación",
     "atel": "ATEL",
     "¿se requiere medicion higienica?": "¿Se Requiere Medición Higiénica?",
     "se requiere medicion higienica?": "¿Se Requiere Medición Higiénica?",
     "se requiere medicion higienica": "¿Se Requiere Medición Higiénica?",
     "riesgo residual": "RIESGO RESIDUAL",
+    "riesgo_residual": "RIESGO RESIDUAL",
     "incidentes en el ano": "Incidentes en el año",
     "riesgo_aceptable": "RIESGO_ACEPTABLE",
     "riesgo aceptable": "RIESGO_ACEPTABLE",
@@ -87,6 +90,19 @@ def _clave_col(nombre: str) -> str:
     s = unicodedata.normalize("NFKD", str(nombre))
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
     return re.sub(r"\s+", " ", s.strip().lower())
+
+
+def resolver_columna(df: pd.DataFrame, objetivo: str) -> str | None:
+    if objetivo in df.columns:
+        return objetivo
+    clave_obj = _clave_col(objetivo).replace("_", " ")
+    for col in df.columns:
+        clave_col = _clave_col(col).replace("_", " ")
+        if clave_col == clave_obj:
+            return col
+        if ALIASES_GTE.get(clave_col) == objetivo:
+            return col
+    return None
 
 
 def normalizar_columnas_gte(df: pd.DataFrame) -> pd.DataFrame:
@@ -268,10 +284,11 @@ if st.sidebar.button("🔄 Sincronizar Google Sheets"):
 st.sidebar.markdown("---")
 st.sidebar.subheader("Filtros múltiples en cascada")
 df_filtrado = df_base.copy()
-for col in FILTROS_ORDEN:
-    if col in df_filtrado.columns:
+for col_obj in FILTROS_ORDEN:
+    col = resolver_columna(df_filtrado, col_obj)
+    if col:
         opciones = sorted(df_filtrado[col].dropna().astype(str).unique().tolist())
-        seleccion = st.sidebar.multiselect(col, opciones, key=f"filtro_{col}")
+        seleccion = st.sidebar.multiselect(col_obj, opciones, key=f"filtro_{col_obj}")
         if seleccion:
             df_filtrado = df_filtrado[df_filtrado[col].astype(str).isin(seleccion)]
 
@@ -289,11 +306,13 @@ if df_filtrado.empty:
 
 # --- VISTA 1: DASHBOARD ---
 if vista == "1. Dashboard Principal":
-    col_aceptable = "ACEPTABLE" if "ACEPTABLE" in df_filtrado.columns else "RIESGO_ACEPTABLE"
+    col_aceptable = resolver_columna(df_filtrado, "ACEPTABLE") or resolver_columna(df_filtrado, "RIESGO_ACEPTABLE")
+    col_eficacia = resolver_columna(df_filtrado, "EFICACIA")
+    col_incidentes = resolver_columna(df_filtrado, "Incidentes en el año")
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        if col_aceptable in df_filtrado.columns:
+        if col_aceptable:
             st.plotly_chart(
                 px.pie(
                     df_filtrado,
@@ -304,22 +323,22 @@ if vista == "1. Dashboard Principal":
                 use_container_width=True,
             )
     with c2:
-        if "EFICACIA" in df_filtrado.columns:
+        if col_eficacia:
             st.plotly_chart(
                 px.pie(
                     df_filtrado,
-                    names="EFICACIA",
+                    names=col_eficacia,
                     title="b. EFICACIA",
                     color_discrete_sequence=GTE_PALETTE,
                 ),
                 use_container_width=True,
             )
     with c3:
-        if "Incidentes en el año" in df_filtrado.columns:
+        if col_incidentes:
             st.plotly_chart(
                 px.pie(
                     df_filtrado,
-                    names="Incidentes en el año",
+                    names=col_incidentes,
                     title="c. Incidentes en el año",
                     color_discrete_sequence=GTE_PALETTE,
                 ),
@@ -327,17 +346,22 @@ if vista == "1. Dashboard Principal":
             )
 
     def barra_conteo(cols_req, titulo):
-        if not all(c in df_filtrado.columns for c in cols_req):
-            st.info(f"Faltan columnas para '{titulo}': {', '.join(cols_req)}")
+        resueltas = [resolver_columna(df_filtrado, c) for c in cols_req]
+        if any(r is None for r in resueltas):
+            faltantes = [c for c, r in zip(cols_req, resueltas) if r is None]
+            st.info(
+                f"Faltan columnas para '{titulo}': {', '.join(faltantes)}. "
+                f"Detectadas: {', '.join(map(str, df_filtrado.columns))}"
+            )
             return
-        agg_df = df_filtrado.groupby(cols_req, dropna=False).size().reset_index(name="Registros")
-        if len(cols_req) == 2:
-            x_col, color_col = cols_req[0], cols_req[1]
+        agg_df = df_filtrado.groupby(resueltas, dropna=False).size().reset_index(name="Registros")
+        if len(resueltas) == 2:
+            x_col, color_col = resueltas[0], resueltas[1]
         else:
             agg_df["Peligro - Subclasificación"] = (
-                agg_df[cols_req[0]].astype(str) + " | " + agg_df[cols_req[1]].astype(str)
+                agg_df[resueltas[0]].astype(str) + " | " + agg_df[resueltas[1]].astype(str)
             )
-            x_col, color_col = "Peligro - Subclasificación", cols_req[2]
+            x_col, color_col = "Peligro - Subclasificación", resueltas[2]
 
         fig = px.bar(
             agg_df,
@@ -365,12 +389,65 @@ if vista == "1. Dashboard Principal":
     with r3:
         barra_conteo(["Peligro", "Subclasificación", "ATEL"], "f. Peligro, Subclasificación y ATEL")
     with r4:
-        barra_conteo(
-            ["Peligro", "Subclasificación", "Tipo de actividad"],
-            "g. Peligro, Subclasificación y Tipo de actividad",
-        )
+        col_sub = resolver_columna(df_filtrado, "Subclasificación")
+        col_tipo_act = resolver_columna(df_filtrado, "Tipo de actividad")
+        if col_sub and col_tipo_act:
+            df_g = (
+                df_filtrado.groupby([col_sub, col_tipo_act], dropna=False)
+                .size()
+                .reset_index(name="Conteo Tipo de actividad")
+            )
+            df_g[col_sub] = df_g[col_sub].fillna("Sin subclasificación").astype(str)
+            df_g[col_tipo_act] = df_g[col_tipo_act].fillna("Sin tipo").astype(str)
+            orden_tipo = ["Rutinaria", "No Rutinaria", "Emergencia"]
+            fig_g = px.bar(
+                df_g,
+                x=col_sub,
+                y="Conteo Tipo de actividad",
+                color=col_tipo_act,
+                barmode="group",
+                text="Conteo Tipo de actividad",
+                title="g. Tipo de actividad por Subclasificación",
+                category_orders={col_tipo_act: orden_tipo},
+                color_discrete_sequence=GTE_PALETTE,
+            )
+            fig_g.update_traces(textposition="outside")
+            st.plotly_chart(fig_g, use_container_width=True)
+        else:
+            st.info(
+                f"No se encontraron columnas para 'g. Tipo de actividad por Subclasificación'. "
+                f"Detectadas: {', '.join(map(str, df_filtrado.columns))}"
+            )
 
-    barra_conteo(["Tipo de actividad", "RIESGO RESIDUAL"], "h. Tipo de actividad vs RIESGO RESIDUAL")
+    col_tipo_act_h = resolver_columna(df_filtrado, "Tipo de actividad")
+    col_riesgo_res = resolver_columna(df_filtrado, "RIESGO RESIDUAL")
+    if col_tipo_act_h and col_riesgo_res:
+        df_h = (
+            df_filtrado.groupby([col_tipo_act_h, col_riesgo_res], dropna=False)
+            .size()
+            .reset_index(name="Conteo RIESGO RESIDUAL")
+        )
+        df_h[col_tipo_act_h] = df_h[col_tipo_act_h].fillna("Sin tipo").astype(str)
+        df_h[col_riesgo_res] = df_h[col_riesgo_res].fillna("Sin riesgo").astype(str)
+        orden_riesgo = ["ALTO", "MEDIO", "BAJO"]
+        fig_h = px.bar(
+            df_h,
+            x=col_tipo_act_h,
+            y="Conteo RIESGO RESIDUAL",
+            color=col_riesgo_res,
+            barmode="group",
+            text="Conteo RIESGO RESIDUAL",
+            title="h. RIESGO RESIDUAL por Tipo de actividad",
+            category_orders={col_riesgo_res: orden_riesgo},
+            color_discrete_sequence=GTE_PALETTE,
+        )
+        fig_h.update_traces(textposition="outside")
+        st.plotly_chart(fig_h, use_container_width=True)
+    else:
+        st.info(
+            f"No se encontraron columnas para 'h. RIESGO RESIDUAL por Tipo de actividad'. "
+            f"Detectadas: {', '.join(map(str, df_filtrado.columns))}"
+        )
 
 # --- VISTA 2: MATRIZ PELIGRO (PDF) ---
 elif vista == "2. Matriz Peligro (PDF)":
