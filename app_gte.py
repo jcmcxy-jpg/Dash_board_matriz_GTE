@@ -85,6 +85,15 @@ ALIASES_GTE = {
     "eficacia": "EFICACIA",
 }
 
+MARCADORES_HEADER = {
+    "subclasificacion",
+    "peligro",
+    "lugar",
+    "riesgo residual",
+    "tipo de actividad",
+    "sub-proceso",
+}
+
 
 def _clave_col(nombre: str) -> str:
     s = unicodedata.normalize("NFKD", str(nombre))
@@ -98,9 +107,12 @@ def resolver_columna(df: pd.DataFrame, objetivo: str) -> str | None:
     clave_obj = _clave_col(objetivo).replace("_", " ")
     for col in df.columns:
         clave_col = _clave_col(col).replace("_", " ")
-        if clave_col == clave_obj:
+        if clave_col == clave_obj or ALIASES_GTE.get(clave_col) == objetivo:
             return col
-        if ALIASES_GTE.get(clave_col) == objetivo:
+    # Respaldo para encabezados con banner/formato IPERDC pegado
+    for col in df.columns:
+        clave_col = _clave_col(col).replace("_", " ")
+        if clave_obj in clave_col:
             return col
     return None
 
@@ -109,7 +121,16 @@ def normalizar_columnas_gte(df: pd.DataFrame) -> pd.DataFrame:
     renombrado = {}
     for col in df.columns:
         clave = _clave_col(col)
-        renombrado[col] = ALIASES_GTE.get(clave, re.sub(r"\s+", " ", str(col).strip()))
+        if clave in ALIASES_GTE:
+            renombrado[col] = ALIASES_GTE[clave]
+        else:
+            # Si el encabezado contiene el nombre canónico tras un banner, lo rescata
+            matched = None
+            for alias_k, canon in ALIASES_GTE.items():
+                if alias_k and alias_k in clave:
+                    matched = canon
+                    break
+            renombrado[col] = matched or re.sub(r"\s+", " ", str(col).strip())
     df = df.rename(columns=renombrado)
 
     if df.columns.duplicated().any():
@@ -119,6 +140,21 @@ def normalizar_columnas_gte(df: pd.DataFrame) -> pd.DataFrame:
             unicas[col] = bloque.bfill(axis=1).iloc[:, 0] if isinstance(bloque, pd.DataFrame) else bloque
         df = pd.DataFrame(unicas)
     return df
+
+
+def _detectar_fila_encabezado(url_gviz: str) -> int:
+    muestra = pd.read_csv(url_gviz, header=None, nrows=10)
+    mejor_fila = 0
+    mejor_puntaje = -1
+    for idx, fila in muestra.iterrows():
+        valores = {_clave_col(v) for v in fila.dropna().tolist()}
+        puntaje = sum(
+            1 for m in MARCADORES_HEADER if any(m == v or m in v for v in valores)
+        )
+        if puntaje > mejor_puntaje:
+            mejor_puntaje = puntaje
+            mejor_fila = int(idx)
+    return mejor_fila
 
 
 def localizar_logo() -> Path | None:
@@ -150,19 +186,27 @@ def render_header(titulo: str):
 def cargar_peligros() -> pd.DataFrame:
     sheet_encoded = quote(SHEET_NAME)
     url_gviz = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq?tqx=out:csv&sheet={sheet_encoded}"
-    df = pd.read_csv(url_gviz)
+    fila_header = _detectar_fila_encabezado(url_gviz)
+    df = pd.read_csv(url_gviz, skiprows=fila_header)
     df = df.dropna(how="all").copy()
     df = normalizar_columnas_gte(df)
 
+    # Limpia filas de encabezado repetido o pie de página
+    if "Peligro" in df.columns:
+        df = df[df["Peligro"].astype(str).str.strip().str.lower() != "peligro"]
+
     if "Año" not in df.columns:
         for col_f in ["Fecha", "Fecha de Planificación", "Fecha de Ejecución", "Fecha de creación"]:
-            if col_f in df.columns:
-                fechas = pd.to_datetime(df[col_f], dayfirst=True, errors="coerce")
+            col_real = resolver_columna(df, col_f)
+            if col_real:
+                fechas = pd.to_datetime(df[col_real], dayfirst=True, errors="coerce")
                 df["Año"] = fechas.dt.year.astype("Int64").astype(str).replace("<NA>", "")
                 break
 
-    if "RIESGO_ACEPTABLE" not in df.columns and "ACEPTABLE" in df.columns:
-        df["RIESGO_ACEPTABLE"] = df["ACEPTABLE"]
+    if "RIESGO_ACEPTABLE" not in df.columns:
+        col_acep = resolver_columna(df, "ACEPTABLE")
+        if col_acep:
+            df["RIESGO_ACEPTABLE"] = df[col_acep]
 
     return df
 
