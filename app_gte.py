@@ -374,4 +374,22 @@ if vista == "1. Dashboard Principal":
 
 # --- VISTA 2: MATRIZ PELIGRO (PDF) ---
 elif vista == "2. Matriz Peligro (PDF)":
-    st.dataframe(df_filtrado,
+    st.dataframe(df_filtrado, use_container_width=True)
+    pdf_bytes = generar_pdf_matriz(df_filtrado)
+    st.download_button(
+        label="📥 Descargar Matriz Peligro en PDF",
+        data=pdf_bytes,
+        file_name="Matriz_GTE_Peligro.pdf",
+        mime="application/pdf",
+    )
+
+# --- VISTA 3: EXPORTAR EXCEL (SOLO ADMINISTRADOR) ---
+elif vista == "3. Exportar Excel (Admin)" and rol == "Administrador":
+    st.dataframe(df_filtrado, use_container_width=True)
+    xlsx_bytes = generar_excel_matriz(df_filtrado)
+    st.download_button(
+        label="📥 Descargar Matriz GTE IDPVR en Excel (.xlsx)",
+        data=xlsx_bytes,
+        file_name="Matriz_GTE_IDPVR_Peligro.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
