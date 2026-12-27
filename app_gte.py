@@ -313,20 +313,20 @@ if vista == "1. Dashboard Principal":
     # d, e, f, g, h: Diagramas de barras (conteo de registros)
     r1, r2 = st.columns(2)
     with r1:
-        barra_conteo(["Peligro", "RIESGO RESIDUAL"], "d. Peligro vs RIESGO RESIDUAL")
+        barra_conteo(["Peligro", "RIESGO RESIDUAL"], "Peligro vs RIESGO RESIDUAL")
     with r2:
         barra_conteo(
             ["Peligro", "Subclasificación", "RIESGO RESIDUAL"],
-            "e. Peligro, Subclasificación y RIESGO RESIDUAL",
+            "Peligro, Subclasificación y RIESGO RESIDUAL",
         )
 
     r3, r4 = st.columns(2)
     with r3:
-        barra_conteo(["Peligro", "Subclasificación", "ATEL"], "f. Peligro, Subclasificación y ATEL")
+        barra_conteo(["Peligro", "Subclasificación", "ATEL"], "Peligro, Subclasificación y ATEL")
     with r4:
         barra_conteo(
             ["Peligro", "Subclasificación", "Tipo de actividad"],
-            "g. Peligro, Subclasificación y Tipo de actividad",
+            "Peligro, Subclasificación y Tipo de actividad",
         )
 
     barra_conteo(["Tipo de actividad", "RIESGO RESIDUAL"], "h. Tipo de actividad vs RIESGO RESIDUAL")
