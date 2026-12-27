@@ -12,9 +12,9 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 # --- CONFIGURACIÓN GENERAL Y PALETA CORPORATIVA GTE ---
-GTE_PRIMARY = "#0F3D5E"     # Azul corporativo principal
-GTE_SECONDARY = "#1E7F7B"   # Verde/turquesa secundario
-GTE_ACCENT = "#D97706"      # Acento
+GTE_PRIMARY = "#0F3D5E"
+GTE_SECONDARY = "#1E7F7B"
+GTE_ACCENT = "#D97706"
 GTE_BG = "#F4F7F9"
 GTE_PALETTE = [GTE_PRIMARY, GTE_SECONDARY, GTE_ACCENT, "#3B82F6", "#64748B", "#B91C1C"]
 
@@ -60,38 +60,23 @@ FILTROS_ORDEN = [
     "EFICACIA",
 ]
 
-ALIASES_GTE = {
+EXACT_ALIASES = {
     "ano": "Año",
     "lugar": "Lugar",
     "sub-proceso": "SUB-PROCESO",
     "sub proceso": "SUB-PROCESO",
     "actividad": "ACTIVIDAD",
     "tipo de actividad": "Tipo de actividad",
-    "tipo actividad": "Tipo de actividad",
-    "tipo_de_actividad": "Tipo de actividad",
     "peligro": "Peligro",
     "subclasificacion": "Subclasificación",
-    "sub clasificacion": "Subclasificación",
     "atel": "ATEL",
     "¿se requiere medicion higienica?": "¿Se Requiere Medición Higiénica?",
     "se requiere medicion higienica?": "¿Se Requiere Medición Higiénica?",
-    "se requiere medicion higienica": "¿Se Requiere Medición Higiénica?",
     "riesgo residual": "RIESGO RESIDUAL",
-    "riesgo_residual": "RIESGO RESIDUAL",
     "incidentes en el ano": "Incidentes en el año",
     "riesgo_aceptable": "RIESGO_ACEPTABLE",
-    "riesgo aceptable": "RIESGO_ACEPTABLE",
     "aceptable": "ACEPTABLE",
     "eficacia": "EFICACIA",
-}
-
-MARCADORES_HEADER = {
-    "subclasificacion",
-    "peligro",
-    "lugar",
-    "riesgo residual",
-    "tipo de actividad",
-    "sub-proceso",
 }
 
 
@@ -107,54 +92,27 @@ def resolver_columna(df: pd.DataFrame, objetivo: str) -> str | None:
     clave_obj = _clave_col(objetivo).replace("_", " ")
     for col in df.columns:
         clave_col = _clave_col(col).replace("_", " ")
-        if clave_col == clave_obj or ALIASES_GTE.get(clave_col) == objetivo:
-            return col
-    # Respaldo para encabezados con banner/formato IPERDC pegado
-    for col in df.columns:
-        clave_col = _clave_col(col).replace("_", " ")
-        if clave_obj in clave_col:
+        if clave_col == clave_obj or EXACT_ALIASES.get(clave_col) == objetivo:
             return col
     return None
 
 
 def normalizar_columnas_gte(df: pd.DataFrame) -> pd.DataFrame:
-    renombrado = {}
+    cols_limpias = []
+    vistos = {}
     for col in df.columns:
-        clave = _clave_col(col)
-        if clave in ALIASES_GTE:
-            renombrado[col] = ALIASES_GTE[clave]
+        base = re.sub(r"\s+", " ", str(col).strip())
+        clave = _clave_col(base)
+        canon = EXACT_ALIASES.get(clave, base)
+        if canon in vistos:
+            vistos[canon] += 1
+            cols_limpias.append(f"{canon}__{vistos[canon]}")
         else:
-            # Si el encabezado contiene el nombre canónico tras un banner, lo rescata
-            matched = None
-            for alias_k, canon in ALIASES_GTE.items():
-                if alias_k and alias_k in clave:
-                    matched = canon
-                    break
-            renombrado[col] = matched or re.sub(r"\s+", " ", str(col).strip())
-    df = df.rename(columns=renombrado)
-
-    if df.columns.duplicated().any():
-        unicas = {}
-        for col in dict.fromkeys(df.columns):
-            bloque = df.loc[:, df.columns == col]
-            unicas[col] = bloque.bfill(axis=1).iloc[:, 0] if isinstance(bloque, pd.DataFrame) else bloque
-        df = pd.DataFrame(unicas)
+            vistos[canon] = 0
+            cols_limpias.append(canon)
+    df = df.copy()
+    df.columns = cols_limpias
     return df
-
-
-def _detectar_fila_encabezado(url_gviz: str) -> int:
-    muestra = pd.read_csv(url_gviz, header=None, nrows=10)
-    mejor_fila = 0
-    mejor_puntaje = -1
-    for idx, fila in muestra.iterrows():
-        valores = {_clave_col(v) for v in fila.dropna().tolist()}
-        puntaje = sum(
-            1 for m in MARCADORES_HEADER if any(m == v or m in v for v in valores)
-        )
-        if puntaje > mejor_puntaje:
-            mejor_puntaje = puntaje
-            mejor_fila = int(idx)
-    return mejor_fila
 
 
 def localizar_logo() -> Path | None:
@@ -182,31 +140,28 @@ def render_header(titulo: str):
     st.markdown("---")
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=60)
 def cargar_peligros() -> pd.DataFrame:
     sheet_encoded = quote(SHEET_NAME)
     url_gviz = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq?tqx=out:csv&sheet={sheet_encoded}"
-    fila_header = _detectar_fila_encabezado(url_gviz)
-    df = pd.read_csv(url_gviz, skiprows=fila_header)
+    df = pd.read_csv(url_gviz)
     df = df.dropna(how="all").copy()
+
+    # Si la fila 0 es un título/banner y la siguiente ya contiene 'Subclasificación', relee saltando 1 fila
+    muestra_texto = " ".join(_clave_col(c) for c in df.columns)
+    if "subclasificacion" not in muestra_texto and len(df) > 0:
+        fila0 = " ".join(_clave_col(v) for v in df.iloc[0].dropna().tolist())
+        if "subclasificacion" in fila0 or "peligro" in fila0:
+            df = pd.read_csv(url_gviz, skiprows=2)
+            df = df.dropna(how="all").copy()
+
     df = normalizar_columnas_gte(df)
 
-    # Limpia filas de encabezado repetido o pie de página
     if "Peligro" in df.columns:
         df = df[df["Peligro"].astype(str).str.strip().str.lower() != "peligro"]
 
-    if "Año" not in df.columns:
-        for col_f in ["Fecha", "Fecha de Planificación", "Fecha de Ejecución", "Fecha de creación"]:
-            col_real = resolver_columna(df, col_f)
-            if col_real:
-                fechas = pd.to_datetime(df[col_real], dayfirst=True, errors="coerce")
-                df["Año"] = fechas.dt.year.astype("Int64").astype(str).replace("<NA>", "")
-                break
-
-    if "RIESGO_ACEPTABLE" not in df.columns:
-        col_acep = resolver_columna(df, "ACEPTABLE")
-        if col_acep:
-            df["RIESGO_ACEPTABLE"] = df[col_acep]
+    if "RIESGO_ACEPTABLE" not in df.columns and "ACEPTABLE" in df.columns:
+        df["RIESGO_ACEPTABLE"] = df["ACEPTABLE"]
 
     return df
 
@@ -226,26 +181,9 @@ def generar_pdf_matriz(df: pd.DataFrame) -> bytes:
         Paragraph("Matriz GTE IDPVR — Tabla Peligro", styles["Title"]),
         Spacer(1, 8),
     ]
-
-    cols_preferidas = [
-        "Año",
-        "Lugar",
-        "SUB-PROCESO",
-        "ACTIVIDAD",
-        "Tipo de actividad",
-        "Peligro",
-        "Subclasificación",
-        "ATEL",
-        "¿Se Requiere Medición Higiénica?",
-        "RIESGO RESIDUAL",
-        "Incidentes en el año",
-        "RIESGO_ACEPTABLE",
-        "EFICACIA",
-    ]
-    cols_pdf = [c for c in cols_preferidas if c in df.columns] or list(df.columns[:10])
-
-    sub = df[cols_pdf].fillna("").astype(str)
-    data = [cols_pdf] + sub.values.tolist()
+    cols_preferidas = [c for c in FILTROS_ORDEN if c in df.columns] or list(df.columns[:10])
+    sub = df[cols_preferidas].fillna("").astype(str)
+    data = [cols_preferidas] + sub.values.tolist()
 
     tabla = Table(data, repeatRows=1)
     tabla.setStyle(
@@ -272,7 +210,7 @@ def generar_excel_matriz(df: pd.DataFrame) -> bytes:
     return buffer.getvalue()
 
 
-# --- PANTALLA DE ACCESO (LOGIN) ---
+# --- LOGIN ---
 if "rol_gte" not in st.session_state:
     st.session_state.rol_gte = None
 
@@ -301,10 +239,7 @@ try:
     df_base = cargar_peligros()
 except Exception as e:
     render_header("Dash_board_matriz_GTE")
-    st.error(
-        f"No se pudo leer la hoja **{SHEET_NAME}** desde Google Sheets. "
-        f"Verifica que el enlace esté compartido como *Cualquier persona con el enlace (Lector)*. Detalle: {e}"
-    )
+    st.error(f"No se pudo leer la hoja **{SHEET_NAME}** desde Google Sheets. Detalle: {e}")
     if st.button("Cerrar sesión"):
         st.session_state.rol_gte = None
         st.rerun()
@@ -315,7 +250,7 @@ if df_base.empty:
     st.warning(f"La tabla **{SHEET_NAME}** no contiene registros.")
     st.stop()
 
-# --- BARRA LATERAL: SESIÓN Y FILTROS MÚLTIPLES EN CASCADA ---
+# --- BARRA LATERAL ---
 st.sidebar.markdown(f"**Perfil:** {rol}")
 if st.sidebar.button("🚪 Cerrar sesión"):
     st.session_state.rol_gte = None
@@ -336,13 +271,16 @@ for col_obj in FILTROS_ORDEN:
         if seleccion:
             df_filtrado = df_filtrado[df_filtrado[col].astype(str).isin(seleccion)]
 
-# --- NAVEGACIÓN POR ROL ---
 paginas = ["1. Dashboard Principal", "2. Matriz Peligro (PDF)"]
 if rol == "Administrador":
     paginas.append("3. Exportar Excel (Admin)")
 
 vista = st.sidebar.radio("Secciones", paginas)
 render_header(f"Matriz GTE IDPVR — {vista}")
+
+if rol == "Administrador":
+    with st.expander("Diagnóstico de columnas detectadas en Google Sheets"):
+        st.write(list(df_base.columns))
 
 if df_filtrado.empty:
     st.warning("No hay registros que coincidan con la combinación de filtros actual.")
@@ -358,23 +296,13 @@ if vista == "1. Dashboard Principal":
     with c1:
         if col_aceptable:
             st.plotly_chart(
-                px.pie(
-                    df_filtrado,
-                    names=col_aceptable,
-                    title="a. ACEPTABLE",
-                    color_discrete_sequence=GTE_PALETTE,
-                ),
+                px.pie(df_filtrado, names=col_aceptable, title="a. ACEPTABLE", color_discrete_sequence=GTE_PALETTE),
                 use_container_width=True,
             )
     with c2:
         if col_eficacia:
             st.plotly_chart(
-                px.pie(
-                    df_filtrado,
-                    names=col_eficacia,
-                    title="b. EFICACIA",
-                    color_discrete_sequence=GTE_PALETTE,
-                ),
+                px.pie(df_filtrado, names=col_eficacia, title="b. EFICACIA", color_discrete_sequence=GTE_PALETTE),
                 use_container_width=True,
             )
     with c3:
@@ -393,10 +321,7 @@ if vista == "1. Dashboard Principal":
         resueltas = [resolver_columna(df_filtrado, c) for c in cols_req]
         if any(r is None for r in resueltas):
             faltantes = [c for c, r in zip(cols_req, resueltas) if r is None]
-            st.info(
-                f"Faltan columnas para '{titulo}': {', '.join(faltantes)}. "
-                f"Detectadas: {', '.join(map(str, df_filtrado.columns))}"
-            )
+            st.info(f"Faltan columnas para '{titulo}': {', '.join(faltantes)}")
             return
         agg_df = df_filtrado.groupby(resueltas, dropna=False).size().reset_index(name="Registros")
         if len(resueltas) == 2:
@@ -443,7 +368,6 @@ if vista == "1. Dashboard Principal":
             )
             df_g[col_sub] = df_g[col_sub].fillna("Sin subclasificación").astype(str)
             df_g[col_tipo_act] = df_g[col_tipo_act].fillna("Sin tipo").astype(str)
-            orden_tipo = ["Rutinaria", "No Rutinaria", "Emergencia"]
             fig_g = px.bar(
                 df_g,
                 x=col_sub,
@@ -452,16 +376,13 @@ if vista == "1. Dashboard Principal":
                 barmode="group",
                 text="Conteo Tipo de actividad",
                 title="g. Tipo de actividad por Subclasificación",
-                category_orders={col_tipo_act: orden_tipo},
+                category_orders={col_tipo_act: ["Rutinaria", "No Rutinaria", "Emergencia"]},
                 color_discrete_sequence=GTE_PALETTE,
             )
             fig_g.update_traces(textposition="outside")
             st.plotly_chart(fig_g, use_container_width=True)
         else:
-            st.info(
-                f"No se encontraron columnas para 'g. Tipo de actividad por Subclasificación'. "
-                f"Detectadas: {', '.join(map(str, df_filtrado.columns))}"
-            )
+            st.info("No se encontraron columnas para 'g. Tipo de actividad por Subclasificación'.")
 
     col_tipo_act_h = resolver_columna(df_filtrado, "Tipo de actividad")
     col_riesgo_res = resolver_columna(df_filtrado, "RIESGO RESIDUAL")
@@ -473,7 +394,6 @@ if vista == "1. Dashboard Principal":
         )
         df_h[col_tipo_act_h] = df_h[col_tipo_act_h].fillna("Sin tipo").astype(str)
         df_h[col_riesgo_res] = df_h[col_riesgo_res].fillna("Sin riesgo").astype(str)
-        orden_riesgo = ["ALTO", "MEDIO", "BAJO"]
         fig_h = px.bar(
             df_h,
             x=col_tipo_act_h,
@@ -482,16 +402,13 @@ if vista == "1. Dashboard Principal":
             barmode="group",
             text="Conteo RIESGO RESIDUAL",
             title="h. RIESGO RESIDUAL por Tipo de actividad",
-            category_orders={col_riesgo_res: orden_riesgo},
+            category_orders={col_riesgo_res: ["ALTO", "MEDIO", "BAJO"]},
             color_discrete_sequence=GTE_PALETTE,
         )
         fig_h.update_traces(textposition="outside")
         st.plotly_chart(fig_h, use_container_width=True)
     else:
-        st.info(
-            f"No se encontraron columnas para 'h. RIESGO RESIDUAL por Tipo de actividad'. "
-            f"Detectadas: {', '.join(map(str, df_filtrado.columns))}"
-        )
+        st.info("No se encontraron columnas para 'h. RIESGO RESIDUAL por Tipo de actividad'.")
 
 # --- VISTA 2: MATRIZ PELIGRO (PDF) ---
 elif vista == "2. Matriz Peligro (PDF)":
